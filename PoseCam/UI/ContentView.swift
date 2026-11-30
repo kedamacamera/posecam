@@ -482,7 +482,7 @@ struct ContentView: View {
                               active: camera.burstCount > 1) {
                 // ダイレクトフラッシュのときは 3 枚まで（1 枚の加工が重く、続けて撮ると保存できないことがあった）
                 camera.burstCount = next(after: camera.burstCount,
-                                         in: camera.flashOn && camera.directFlash ? [1, 3] : [1, 3, 5, 10])
+                                         in: camera.flashOn && camera.directFlash ? [1, 3] : [1, 3, 5, 10, 20, 30])
             }
             .disabled(camera.mode != .photo)
             .opacity(camera.mode == .photo ? 1 : 0.4)
@@ -937,7 +937,7 @@ struct ContentView: View {
             // 画面の連続撮影ボタンと同じ（写真のときだけ。ダイレクトフラッシュでは 3 枚まで）
             guard camera.mode == .photo, !camera.isSequenceRunning else { return }
             camera.burstCount = next(after: camera.burstCount,
-                                     in: camera.flashOn && camera.directFlash ? [1, 3] : [1, 3, 5, 10])
+                                     in: camera.flashOn && camera.directFlash ? [1, 3] : [1, 3, 5, 10, 20, 30])
         }
     }
 

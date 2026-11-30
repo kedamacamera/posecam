@@ -225,8 +225,9 @@ final class CameraManager: NSObject, ObservableObject {
     private let sessionQueue = DispatchQueue(label: "posecam.session")
     private let videoQueue = DispatchQueue(label: "posecam.video", qos: .userInitiated)
     private let detectionQueue = DispatchQueue(label: "posecam.detection", qos: .userInitiated)
-    /// 撮影後の加工・保存はプレビューより優先度を下げ、撮影中に画面がカクつかないようにする
-    private let photoQueue = DispatchQueue(label: "posecam.photo", qos: .utility)
+    /// 撮影後の加工・保存。以前は一番低い優先度（utility）で、本体が温まると後回しにされて保存が大きく遅れていた。
+    /// プレビュー（userInitiated）よりは下げたまま、ふつうの優先度にする
+    private let photoQueue = DispatchQueue(label: "posecam.photo", qos: .default)
     /// 録画の書き込み（動画ファイルの作成・コマと音声の追加・仕上げ）とマイクの音声。
     /// 映像のキューと分けて、書き出しの開始・仕上げに時間がかかっても、プレビューと音声の受け取りが止まらないようにする
     /// （以前は同じキューで、録画を繰り返すと十数秒止まり、音声も取りこぼしていた）
@@ -350,8 +351,17 @@ final class CameraManager: NSObject, ObservableObject {
     private var lastAutoShotAt = Date.distantPast
     /// 最後に一致度がしきい値を超えていた時刻（自動撮影で、一瞬割っただけかを見る）
     private var lastMatchAt: Date?
+    /// シャッターを切って、加工・保存がまだ終わっていない写真の数
     private var pendingPhotos = 0 {
-        didSet { savingPhotos = pendingPhotos }
+        didSet {
+            savingPhotos = pendingPhotos
+            updateSaveBackgroundTask()
+        }
+    }
+    /// シャッターを切って、カメラから写真がまだ届いていない数（isCapturing はこれだけを見る。
+    /// 以前は加工・保存が終わるまで「撮影中」にしていたので、保存のあいだシャッターが薄いままだった）
+    private var capturesInFlight = 0 {
+        didSet { isCapturing = capturesInFlight > 0 }
     }
     private var takeCounter = 0
     /// AE/AF ロックの予約の番号（増やすと、それより前に予約した固定は行わない）
@@ -1210,17 +1220,19 @@ final class CameraManager: NSObject, ObservableObject {
             // フラッシュを使うときも、ライトを消してから通常どおり発光させる
             if usesLight && shot == 1 { self.stopBlinking() }
             let current = shot
+            // 数えるのは撮影より先にメインの列へ入れる（撮影に失敗したときの「1 枚減らす」が先に届くと、
+            // 0 から減らせずに数が 1 残り、ずっと「保存中」になっていた）
+            DispatchQueue.main.async {
+                self.shutterCount += 1
+                self.pendingPhotos += 1
+                self.capturesInFlight += 1
+                if total > 1 { self.burstProgress = "\(current)/\(total)" }
+                if current >= total { self.finishSequence() }
+            }
             // 連続撮影の最後の 1 枚は、撮り終わったらライトを 2 回チカチカさせて知らせる
             self.performCapture(options, signalsEnd: total > 1 && current >= total)
             if current >= total {
                 timer?.cancel()
-            }
-            DispatchQueue.main.async {
-                self.shutterCount += 1
-                self.pendingPhotos += 1
-                self.isCapturing = true
-                if total > 1 { self.burstProgress = "\(current)/\(total)" }
-                if current >= total { self.finishSequence() }
             }
         }
         shotTimer = timer
@@ -1302,7 +1314,10 @@ final class CameraManager: NSObject, ObservableObject {
             return
         }
         guard photoOutput.connection(with: .video)?.isActive == true else {
-            DispatchQueue.main.async { self.photoFinished() }
+            DispatchQueue.main.async {
+                self.photoReceived()
+                self.photoFinished()
+            }
             return
         }
         let photoSettings = photoOutput.availablePhotoCodecTypes.contains(.hevc)
@@ -1351,18 +1366,36 @@ final class CameraManager: NSObject, ObservableObject {
         return CIImage(cgImage: cgImage).transformed(by: CGAffineTransform(scaleX: 4, y: 4))
     }
 
-    /// 加工・保存が詰まっているか。ダイレクトフラッシュは 2 枚、それ以外は 5 枚まで待たせてよい。
-    /// アプリが使える残りのメモリが 500MB を切ったら、待っている写真があるうちは撮らない
+    /// 加工・保存が詰まっているか。
+    /// 待っている写真は圧縮済みのデータ（1 枚数 MB）だけで、加工は 1 枚ずつ行うので、たくさん待たせてもメモリは増えない。
+    /// 以前は 5 枚で止めていたため、連続撮影の後すぐ撮れなかった。いまは 60 枚まで待たせてよい
+    /// （ダイレクトフラッシュは 1 枚の加工が重いので 6 枚まで）。
+    /// アプリが使える残りのメモリが 400MB を切ったら、待っている写真があるうちは撮らない
     var isSaveBacklogged: Bool {
-        let limit = flashOn && directFlash ? 2 : 5
+        let limit = flashOn && directFlash ? 6 : 60
         let available = os_proc_available_memory()
-        let lowMemory = available > 0 && available < 500 * 1024 * 1024
+        let lowMemory = available > 0 && available < 400 * 1024 * 1024
         return pendingPhotos >= limit || (pendingPhotos > 0 && lowMemory)
+    }
+
+    /// カメラから写真が届いた（ここからは裏で加工・保存するだけ。次のシャッターを止めない）
+    private func photoReceived() {
+        capturesInFlight = max(0, capturesInFlight - 1)
     }
 
     private func photoFinished() {
         pendingPhotos = max(0, pendingPhotos - 1)
-        isCapturing = pendingPhotos > 0
+    }
+
+    /// 保存待ちの写真があるうちは、ほかのアプリへ移っても保存を続けられるよう iOS に時間をもらう
+    private var saveBackgroundTask: BackgroundTask?
+    private func updateSaveBackgroundTask() {
+        if pendingPhotos > 0 {
+            if saveBackgroundTask == nil { saveBackgroundTask = BackgroundTask(name: "写真の保存") }
+        } else {
+            saveBackgroundTask?.end()
+            saveBackgroundTask = nil
+        }
     }
 
     /// 無音撮影。最新の映像のコマ（加工前・フル解像度）を写真と同じ手順で加工して保存する。
@@ -1371,9 +1404,14 @@ final class CameraManager: NSObject, ObservableObject {
         let aspect = aspectBox.value
         // シャッターの瞬間のコマをすぐに取り出す（映像の処理が終わるのを待たない）
         guard let frame = latestSourceBox.value else {
-            DispatchQueue.main.async { self.photoFinished() }
+            DispatchQueue.main.async {
+                self.photoReceived()
+                self.photoFinished()
+            }
             return
         }
+        // コマはもう取り出したので、シャッターは次を受け付けてよい
+        DispatchQueue.main.async { self.photoReceived() }
         let exif = latestExifBox.value
         let orientation = CaptureOrientation.shared.current
         let position = videoInput?.device.position ?? .back
@@ -1507,12 +1545,36 @@ final class CameraManager: NSObject, ObservableObject {
         let wantsMasks = settings.needsSkinMask
         var analysis = PoseDetector.Result()
         if settings.needsMasks || settings.legLength > 0.01 {
-            analysis = detector.analyze(ciImage: image, wantsMasks: wantsMasks, wantsPerson: settings.needsPersonMask,
-                                        wantsMesh: settings.needsFaceMesh)
+            // 判定と加工で写真を何度も読み直さないよう、切り抜いた写真を一度だけ描いておく
+            // （CIImage のままだと、使うたびに HEIC の読み込みと切り抜きからやり直していた）
+            if let decoded = Self.renderedCopy(image, context: renderer.ciContext) {
+                image = decoded
+            }
+            // 判定（骨格・肌・顔）は長い辺 1600 ピクセルに縮めて行う。マスクはもともと粗い（256〜512 ピクセル）ので結果は同じ
+            if let small = Self.renderedCopy(image, context: renderer.ciContext, maxLongSide: 1600) {
+                analysis = detector.analyze(pixelBuffer: small, imageSize: image.extent.size,
+                                            meshSource: settings.needsFaceMesh ? image : nil,
+                                            wantsMasks: wantsMasks, wantsPerson: settings.needsPersonMask)
+            } else {
+                analysis = detector.analyze(ciImage: image, wantsMasks: wantsMasks, wantsPerson: settings.needsPersonMask,
+                                            wantsMesh: settings.needsFaceMesh)
+            }
         }
         let analyzed = CACurrentMediaTime()
         let legs = settings.legLength > 0.01 ? LegLayout.make(pose: analysis.pose, manual: settings.legRange) : nil
         let output = processor.process(image, settings: settings, legs: legs, masks: analysis.masks)
+        // HEIF（iPhone の標準のカメラと同じ形式）で書き出す。描画と圧縮を GPU と専用の回路で行うので、
+        // 以前の JPEG（いったん CPU のメモリに描いて CPU で圧縮）より速く、ファイルも半分ほどになる。
+        // 書き出せない機種・場合は JPEG にする
+        if let heif = PhotoMetadata.heif(output, metadata: metadata, context: renderer.ciContext, orientation: orientation) {
+            let rendered = CACurrentMediaTime()
+            let thumbnail = Self.thumbnail(ofEncoded: heif)
+            let done = CACurrentMediaTime()
+            Diagnostics.log(String(format: "写真の加工: 判定 %.2f 秒・加工と書き出し %.2f 秒・サムネイル %.2f 秒（%dx%d・HEIF %d KB）",
+                                   analyzed - started, rendered - analyzed, done - rendered,
+                                   Int(output.extent.width), Int(output.extent.height), heif.count / 1024))
+            return (heif, thumbnail)
+        }
         // 加工は 1 回だけ描き、その画像から JPEG とサムネイルを作る
         // （以前はサムネイルのためにもう一度加工の全部を描いていた）
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
@@ -1523,9 +1585,54 @@ final class CameraManager: NSObject, ObservableObject {
         guard let jpeg = PhotoMetadata.jpeg(cgImage, metadata: metadata, orientation: orientation) else { return nil }
         let thumbnail = Self.thumbnail(of: cgImage, orientation: orientation)
         let done = CACurrentMediaTime()
-        Diagnostics.log(String(format: "写真の加工: 判定 %.2f 秒・加工 %.2f 秒・保存用 %.2f 秒（%dx%d）",
+        Diagnostics.log(String(format: "写真の加工: 判定 %.2f 秒・加工 %.2f 秒・保存用 %.2f 秒（%dx%d・JPEG）",
                                analyzed - started, rendered - analyzed, done - rendered, cgImage.width, cgImage.height))
         return (jpeg, thumbnail)
+    }
+
+    /// 画像を自前の入れ物に描いた写し（maxLongSide を渡すと、長い辺がその大きさになるよう縮める）。
+    /// 返す CIImage は元と同じ大きさ・座標（縮めたときは CVPixelBuffer で返す）
+    private static func renderedCopy(_ image: CIImage, context: CIContext) -> CIImage? {
+        let extent = image.extent.integral
+        guard let buffer = makeBuffer(width: Int(extent.width), height: Int(extent.height)) else { return nil }
+        let normalized = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        guard context.renderAndWait(normalized, to: buffer, size: extent.size),
+              let srgb = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        // renderAndWait は sRGB で描くので、読み直すときも sRGB として扱う
+        return CIImage(cvPixelBuffer: buffer, options: [.colorSpace: srgb])
+    }
+
+    private static func renderedCopy(_ image: CIImage, context: CIContext, maxLongSide: CGFloat) -> CVPixelBuffer? {
+        let extent = image.extent
+        let scale = min(1, maxLongSide / max(extent.width, extent.height))
+        let size = CGSize(width: (extent.width * scale).rounded(), height: (extent.height * scale).rounded())
+        guard let buffer = makeBuffer(width: Int(size.width), height: Int(size.height)) else { return nil }
+        let small = image
+            .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+            .transformed(by: CGAffineTransform(scaleX: size.width / extent.width, y: size.height / extent.height))
+        guard context.renderAndWait(small, to: buffer, size: size) else { return nil }
+        return buffer
+    }
+
+    private static func makeBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+        guard width > 0, height > 0 else { return nil }
+        var buffer: CVPixelBuffer?
+        let attributes: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+                                         kCVPixelBufferMetalCompatibilityKey as String: true]
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer)
+        return buffer
+    }
+
+    /// 書き出した写真（HEIF）から、長い辺 240 ピクセルのサムネイルを作る（写真の向きも反映する）
+    private static func thumbnail(ofEncoded data: Data) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 240,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
     }
 
     /// 描き終わった写真から、長い辺 240 ピクセルのサムネイルを作る（加工をもう一度描かない）
@@ -1594,7 +1701,7 @@ final class CameraManager: NSObject, ObservableObject {
         guard isRecording else { return }
         shutterCount += 1
         pendingPhotos += 1
-        isCapturing = true
+        capturesInFlight += 1
         captureSilently(upscale: false)
     }
 
@@ -2325,6 +2432,7 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
         var frames = ambientFrames.value
         let ambient = frames.removeValue(forKey: photo.resolvedSettings.uniqueID)
         ambientFrames.value = frames
+        DispatchQueue.main.async { self.photoReceived() }
 
         photoQueue.async {
             defer { DispatchQueue.main.async { self.photoFinished() } }
