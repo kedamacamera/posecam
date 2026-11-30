@@ -44,8 +44,10 @@ enum WebMonitorPage {
     .badge.ok{background:#1db954}
     #sample{position:relative;width:min(max(101px,25.9vmin),max(101px,40vw));border-radius:8px;overflow:hidden;border:1px solid #fffb;box-shadow:0 2px 6px #0007}
     #sample img{display:block;width:100%}
-    #sample .x{position:absolute;right:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#0009;
+    #sample .x{position:absolute;right:0;top:0;width:34px;height:34px;display:flex;align-items:flex-start;justify-content:flex-end;padding:3px}
+    #sample .x i,#sample .zm{width:18px;height:18px;border-radius:50%;background:#0009;font-style:normal;
       font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center}
+    #sample .zm{position:absolute;right:3px;bottom:3px;width:20px;height:20px;pointer-events:none}
     #sampleShow{width:36px;height:36px;border-radius:8px;background:#0007;border:0;font-size:16px}
     #fmark{position:absolute;width:70px;height:70px;border:1.5px solid #ffd60a;border-radius:3px;
       transform:translate(-50%,-50%);pointer-events:none}
@@ -106,7 +108,7 @@ enum WebMonitorPage {
         <div id="msg">つないでいます…</div>
         <div id="info">
           <div class="badges"><span id="score" class="badge" hidden></span><span id="rec" class="badge" hidden></span><span id="burst" class="badge" hidden></span></div>
-          <div id="sample" class="nofocus" hidden><img id="sImg" alt="" draggable="false"><span class="x">✕</span></div>
+          <div id="sample" class="nofocus" hidden><img id="sImg" alt="" draggable="false"><span class="zm">🔍</span><span class="x" id="sHide"><i>✕</i></span></div>
           <button id="sampleShow" class="nofocus" hidden>🖼</button>
         </div>
         <div id="fmark" hidden><span id="flock" hidden>AE/AF ロック</span></div>
@@ -230,8 +232,9 @@ enum WebMonitorPage {
       }
     });
     stage.addEventListener('pointercancel',()=>{if(press){clearTimeout(press.timer);press=null;}});
-    // 見本写真: タップで隠す・出す
-    $('sample').onclick=()=>{sampleShown=false;updateSample();};
+    // 見本写真: タップで大きく表示（つまんで拡大できる）、右上の ✕ で隠す、写真のボタンで出す
+    $('sample').onclick=()=>openSampleViewer();
+    $('sHide').onclick=e=>{e.stopPropagation();sampleShown=false;updateSample();};
     $('sampleShow').onclick=()=>{sampleShown=true;updateSample();};
     function updateSample(){
       $('sample').hidden=!st.sample||!sampleShown;
@@ -261,19 +264,28 @@ enum WebMonitorPage {
     $('aClose').onclick=()=>{$('album').hidden=true;};
 
     // 1 枚ずつ見る: 左右になぞってめくる、つまんで拡大、ダブルタップで 2.5 倍・元に戻す、拡大中はなぞって動かす
-    let vi=0,zs=1,tx=0,ty=0;
+    let vi=0,zs=1,tx=0,ty=0,vSample=false,vMirror=false;
     const vImg=$('vImg'),vStage=$('vStage');
     function applyZoom(){
       const r=vStage.getBoundingClientRect(),mx=(zs-1)*r.width/2,my=(zs-1)*r.height/2;
       tx=Math.max(-mx,Math.min(mx,tx));ty=Math.max(-my,Math.min(my,ty));
-      vImg.style.transform='translate('+tx+'px,'+ty+'px) scale('+zs+')';
+      vImg.style.transform='translate('+tx+'px,'+ty+'px) scale('+zs+')'+(vSample&&vMirror?' scaleX(-1)':'');
     }
     function openViewer(i){
       if(i<0||i>=photos.length)return;
-      vi=i;zs=1;tx=0;ty=0;applyZoom();vImg.src=photoURL(photos[i]);
+      vSample=false;vi=i;zs=1;tx=0;ty=0;applyZoom();vImg.src=photoURL(photos[i]);
+      $('vBack').textContent='‹ 一覧';
       $('vPos').textContent=(i+1)+' / '+photos.length;$('viewer').hidden=false;
     }
-    $('vBack').onclick=()=>{$('viewer').hidden=true;};
+    // 見本写真を大きく見る（元の大きさの写真を使う。左右反転しているときはそのまま反転して見せる）
+    function openSampleViewer(){
+      if(!st.sample)return;
+      vSample=true;vMirror=(!!st.sampleMirrored!==mirror);zs=1;tx=0;ty=0;
+      $('viewer').hidden=false;applyZoom();
+      vImg.src=q('/sample','&full=1&n='+encodeURIComponent(st.sample));
+      $('vBack').textContent='‹ 戻る';$('vPos').textContent='見本';
+    }
+    $('vBack').onclick=()=>{$('viewer').hidden=true;if(vSample){vSample=false;vImg.removeAttribute('src');}};
     const pts=new Map();let pinch=null,swipe=null,lastTap=0;
     vStage.addEventListener('pointerdown',e=>{
       try{vStage.setPointerCapture(e.pointerId);}catch(err){}
@@ -298,7 +310,7 @@ enum WebMonitorPage {
       if(pinch){if(pts.size<2)pinch=null;if(zs<1.02){zs=1;tx=0;ty=0;applyZoom();}swipe=null;return;}
       if(!swipe)return;
       const s=swipe;swipe=null;const dx=e.clientX-s.x;
-      if(s.moved){if(zs<=1.01&&Math.abs(dx)>50)openViewer(vi+(dx<0?1:-1));return;}
+      if(s.moved){if(!vSample&&zs<=1.01&&Math.abs(dx)>50)openViewer(vi+(dx<0?1:-1));return;}
       const now=Date.now();
       if(now-lastTap<300){
         lastTap=0;
