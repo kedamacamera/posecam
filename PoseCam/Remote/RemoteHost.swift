@@ -503,11 +503,13 @@ final class RemoteHost: NSObject, ObservableObject {
                 respond(connection, status: "404 Not Found", type: "text/plain", body: Data("not found".utf8))
             }
         case "/sample":
-            // 見本写真（アプリに入っている見本の名前だけ。英数字と _ - のみ受け付ける）
+            // 見本写真（アプリに入っている見本の名前だけ。英数字と _ - のみ受け付ける）。
+            // full=1 なら大きく見る用に元の写真をそのまま送る
             let name = query["n"] ?? ""
             let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
             if !name.isEmpty, name.unicodeScalars.allSatisfy(allowed.contains),
-               let jpeg = PoseImageCache.sample(named: name)?.jpegData(compressionQuality: 0.8) {
+               let jpeg = query["full"] == "1" ? PoseImageCache.fullJPEG(named: name)
+                   : PoseImageCache.sample(named: name)?.jpegData(compressionQuality: 0.8) {
                 respond(connection, status: "200 OK", type: "image/jpeg", body: jpeg)
             } else {
                 respond(connection, status: "404 Not Found", type: "text/plain", body: Data("not found".utf8))

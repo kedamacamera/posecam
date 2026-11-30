@@ -204,6 +204,22 @@ enum PoseImageCache {
         }
     }
 
+    /// 見本写真を大きく見るときの、アプリに入っている元の写真（縮小しない）
+    static func full(named name: String) -> UIImage? {
+        let key = "full|\(name)" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let url = Bundle.main.url(forResource: name, withExtension: "jpg"),
+              let image = UIImage(contentsOfFile: url.path), image.size.width > 0 else { return nil }
+        cache.setObject(image, forKey: key)
+        return image
+    }
+
+    /// 見本写真の元の JPEG（モニターのブラウザで大きく見るときに送る）
+    static func fullJPEG(named name: String) -> Data? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "jpg") else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
     /// 撮影画面の左下に出す見本写真（縦横比はそのまま、幅 360 ピクセル）
     static func sample(named name: String) -> UIImage? {
         let key = "sample|\(name)" as NSString
