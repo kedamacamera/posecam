@@ -87,41 +87,108 @@ struct LegRangeOverlay: View {
     }
 }
 
-/// 選んだポーズの見本写真を、画面の左下に小さく表示する。タップで隠す・もう一度出す。
+/// 選んだポーズの見本写真を、画面の左下に小さく表示する。
+/// - 写真をタップ: 画面いっぱいに大きく表示する（つまんで拡大・ダブルタップで拡大）
+/// - 右上の ✕: 見本写真を隠す（隠したあとは写真のボタンでもう一度出す）
 struct PoseSampleCard: View {
     let imageName: String
     let mirrored: Bool
     @Binding var shown: Bool
     /// 幅。指定がなければ撮影画面の大きさ（iPad は画面が広いので 1 割大きくする）
     var width: CGFloat? = nil
+    @State private var enlarged = false
 
     var body: some View {
-        if shown, let image = PoseImageCache.sample(named: imageName) {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .scaleEffect(x: mirrored ? -1 : 1, y: 1)
-                .frame(width: width ?? (UIDevice.current.userInterfaceIdiom == .pad ? 101 : 92))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.7), lineWidth: 1))
-                .overlay(alignment: .topTrailing) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
+        Group {
+            if shown, let image = PoseImageCache.sample(named: imageName) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .scaleEffect(x: mirrored ? -1 : 1, y: 1)
+                    .frame(width: width ?? (UIDevice.current.userInterfaceIdiom == .pad ? 101 : 92))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.7), lineWidth: 1))
+                    .overlay(alignment: .bottomTrailing) {
+                        // 大きく見られることがわかるように、虫めがねの印を付ける
+                        Image(systemName: "plus.magnifyingglass")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color.black.opacity(0.6)))
+                            .padding(3)
+                            .allowsHitTesting(false)
+                    }
+                    .shadow(color: .black.opacity(0.4), radius: 3)
+                    .contentShape(Rectangle())
+                    .onTapGesture { enlarged = true }
+                    .overlay(alignment: .topTrailing) {
+                        // ✕ は小さいので、押せる範囲を印より広くとる
+                        Button { withAnimation(.easeOut(duration: 0.15)) { shown = false } } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 18, height: 18)
+                                .background(Circle().fill(Color.black.opacity(0.6)))
+                                .padding(3)
+                                .frame(width: 34, height: 34, alignment: .topTrailing)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("見本写真を隠す")
+                    }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("見本写真。タップで大きく表示")
+            } else {
+                Button { withAnimation(.easeOut(duration: 0.15)) { shown = true } } label: {
+                    Image(systemName: "photo")
+                        .font(.system(size: 15))
                         .foregroundStyle(.white)
-                        .frame(width: 18, height: 18)
-                        .background(Circle().fill(Color.black.opacity(0.6)))
-                        .padding(3)
+                        .frame(width: 36, height: 36)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.45)))
                 }
-                .shadow(color: .black.opacity(0.4), radius: 3)
-                .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { shown = false } }
-        } else {
-            Button { withAnimation(.easeOut(duration: 0.15)) { shown = true } } label: {
-                Image(systemName: "photo")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.45)))
+                .accessibilityLabel("見本写真を出す")
             }
         }
+        .fullScreenCover(isPresented: $enlarged) {
+            PoseSampleViewer(imageName: imageName, mirrored: mirrored)
+        }
+    }
+}
+
+/// 見本写真を画面いっぱいに表示する。2 本指でつまんで拡大、ダブルタップで 2.5 倍・元に戻す、拡大中は 1 本指で移動。
+/// 小さな表示用（幅 360）ではなく、アプリに入っている元の写真を使うので、拡大しても細かいところまで見える。
+struct PoseSampleViewer: View {
+    let imageName: String
+    let mirrored: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            if let image = PoseImageCache.full(named: imageName) {
+                ZoomableImage(image: mirrored ? image.withHorizontallyFlippedOrientation() : image)
+                    .ignoresSafeArea()
+            }
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(Color.black.opacity(0.55)))
+            }
+            .accessibilityLabel("閉じる")
+            .padding(.trailing, 16)
+            .padding(.top, 8)
+        }
+        .overlay(alignment: .bottom) {
+            Text("つまんで拡大・ダブルタップで拡大／元に戻す")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.8))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color.black.opacity(0.5)))
+                .padding(.bottom, 12)
+                .allowsHitTesting(false)
+        }
+        .statusBarHidden()
     }
 }
