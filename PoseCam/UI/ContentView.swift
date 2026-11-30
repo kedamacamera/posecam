@@ -64,6 +64,12 @@ struct ContentView: View {
     /// ブラウザのモニターで見ている人の数（増えた瞬間を知るため）
     @State private var knownWebViewers = 0
     @AppStorage(Appearance.storageKey) private var appearance: Appearance = .system
+    /// 女優ライト（インカメのとき、プレビューの周りの画面を一色に光らせる）。点けたか・色・明るさを覚えておく
+    @AppStorage("screenLightOn") private var screenLightOn = false
+    @AppStorage(ScreenLightColor.storageKey) private var screenLightColor: ScreenLightColor = .white
+    @AppStorage("screenLightStrength") private var screenLightStrength = 1.0
+    /// シミュレーター（カメラがない）で女優ライトの見た目を確かめる（Debug ビルドの起動引数 -demoScreenLight）
+    @State private var demoScreenLight = false
     @Environment(\.colorScheme) private var colorScheme
 
     /// 上のバーの高さ。iPad はボタンを大きくし、少し下げる（押しにくかった）
@@ -76,7 +82,16 @@ struct ContentView: View {
                                 height: geo.size.height + insets.top + insets.bottom)
 
             ZStack(alignment: .top) {
-                Color.chromeBackground
+                if screenLightActive {
+                    // 女優ライト: 画面の地を選んだ色で光らせる（明るさは黒に重ねる濃さで下げる）
+                    ZStack {
+                        Color.black
+                        screenLightColor.color.opacity(screenLightStrength)
+                    }
+                    .animation(.easeOut(duration: 0.2), value: screenLightColor)
+                } else {
+                    Color.chromeBackground
+                }
 
                 if camera.cameraAuthorized {
                     preview(screen: screen, topInset: insets.top)
@@ -86,7 +101,8 @@ struct ContentView: View {
                             .frame(height: topBarHeight)
                             .padding(.top, insets.top)
                             // フルの比率では上のバーも映像の上に重なるので、外観の設定によらず白い文字にする
-                            .environment(\.colorScheme, camera.aspect == .full ? .dark : colorScheme)
+                            .environment(\.colorScheme, screenLightActive ? .light
+                                         : camera.aspect == .full ? .dark : colorScheme)
                         statusRow
                             .padding(.horizontal, 12)
                             .padding(.top, 6)
@@ -111,7 +127,10 @@ struct ContentView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
 
-                    ShutterBlackout(trigger: camera.shutterCount)
+                    // 女優ライトのときは、撮った瞬間に画面を暗くしない（光が消えて顔が暗く写るため）
+                    if !screenLightActive {
+                        ShutterBlackout(trigger: camera.shutterCount)
+                    }
 
                     // ダイレクトフラッシュの注意は、上の「保存中」と並べず、撮影画面のまん中より少し上に出す
                     // （並べると「保存中」が出たときに左へずれて読みにくかった）
@@ -179,6 +198,8 @@ struct ContentView: View {
             .onChange(of: screen) { camera.setScreenAspect(screen.width / screen.height) }
         }
         .onAppear { appearance.applyToWindows() }
+        // 女優ライトの間は画面の明るさを最大にする
+        .modifier(ScreenLightBrightness(on: screenLightActive))
         .onChange(of: appearance) { appearance.applyToWindows() }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
@@ -186,6 +207,11 @@ struct ContentView: View {
             // 前回カメラ起動中に落ちていたら、記録を見せるまでカメラは起動しない
             if crashReport == nil { camera.start() }
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-demoScreenLight") {
+                demoScreenLight = true
+                screenLightOn = true
+                screenLightColor = .pink
+            }
             if ProcessInfo.processInfo.arguments.contains("-demoHeatWarning") {
                 camera.flashOn = true
                 camera.showHeatWarningForPreview()
@@ -250,6 +276,10 @@ struct ContentView: View {
             }
         }
         .onChange(of: camera.focusResetCount) { focusPoint = nil }
+        // インカメで女優ライトを点けているときは、iPhone のフラッシュ（撮る瞬間に画面が白く光る）は使わない
+        .onChange(of: camera.position) {
+            if camera.position == .front && screenLightOn { camera.flashOn = false }
+        }
         .onChange(of: camera.savingPhotos) {
             if camera.savingPhotos == 0 {
                 showsSaving = false
@@ -302,7 +332,7 @@ struct ContentView: View {
     private func preview(screen: CGSize, topInset: CGFloat) -> some View {
         let size = previewSize(screen: screen, topInset: topInset)
         let height = size.height
-        let top = camera.aspect == .full ? 0 : topInset + topBarHeight
+        let top = previewTop(topInset: topInset)
 
         return ZStack {
             CameraPreview(renderer: camera.renderer)
@@ -357,7 +387,8 @@ struct ContentView: View {
             }
         }
         .frame(width: size.width, height: height)
-        .clipped()
+        // 女優ライトのときは、光る地の上に浮かぶ小さな窓にする（角を丸める）
+        .clipShape(RoundedRectangle(cornerRadius: screenLightActive ? 18 : 0))
         // ピントの印の位置に使う、映像の部分の大きさ（iPad の 9:16 などで左右に余白をつける前）
         .onGeometryChange(for: CGSize.self) { $0.size } action: { previewViewSize = $0 }
         // iPad の 9:16 など、高さに合わせて幅が画面より狭くなるときは中央に置く
@@ -666,17 +697,43 @@ struct ContentView: View {
     /// 入りきらないときは、高さに合わせて幅を狭める（以前は高さだけ削っていたので、映像の比率が崩れ、
     /// 画面より高くなった分で上のバーが画面の外へ押し出されていた）
     private func previewSize(screen: CGSize, topInset: CGFloat) -> CGSize {
-        guard camera.aspect != .full, let ratio = camera.aspect.ratio else { return screen }
-        let available = screen.height - topInset - topBarHeight
-        let height = screen.width / ratio
-        if height <= available { return CGSize(width: screen.width, height: height) }
-        return CGSize(width: (available * ratio).rounded(), height: available)
+        let full: CGSize = {
+            guard camera.aspect != .full, let ratio = camera.aspect.ratio else { return screen }
+            let available = screen.height - topInset - topBarHeight
+            let height = screen.width / ratio
+            if height <= available { return CGSize(width: screen.width, height: height) }
+            return CGSize(width: (available * ratio).rounded(), height: available)
+        }()
+        guard screenLightActive else { return full }
+        // 女優ライト: プレビューを小さくして、周りの光る面を広くする（光る面積が広いほど顔が明るくなる）
+        return CGSize(width: (full.width * Self.screenLightPreviewScale).rounded(),
+                      height: (full.height * Self.screenLightPreviewScale).rounded())
+    }
+
+    /// 女優ライトのときのプレビューの大きさ（ふだんの何倍か）
+    private static let screenLightPreviewScale: CGFloat = 0.62
+
+    /// プレビューの上端（画面の上端からの位置）。フルは画面の上端から。女優ライトのときは上のバーの下から
+    private func previewTop(topInset: CGFloat) -> CGFloat {
+        camera.aspect == .full && !screenLightActive ? 0 : topInset + topBarHeight + (screenLightActive ? 8 : 0)
     }
 
     /// プレビューの下端（画面の上端からの位置）
     private func previewBottom(screen: CGSize, topInset: CGFloat) -> CGFloat {
-        guard camera.aspect != .full else { return screen.height }
-        return topInset + topBarHeight + previewSize(screen: screen, topInset: topInset).height
+        guard camera.aspect != .full || screenLightActive else { return screen.height }
+        return previewTop(topInset: topInset) + previewSize(screen: screen, topInset: topInset).height
+    }
+
+    /// 女優ライトを光らせている（インカメのときだけ。アルバム・設定・モニターの画面を開いている間は消す）
+    private var screenLightActive: Bool {
+        screenLightOn && (camera.position == .front || demoScreenLight)
+            && camera.cameraAuthorized && !showAlbum && !showSettings && !showMonitor
+    }
+
+    /// シャッター・撮影モードの段の外観。女優ライトの明るい地の上では黒い文字、映像に重なる所は白い文字
+    private func controlScheme(rowTop: CGFloat, previewBottom: CGFloat) -> ColorScheme {
+        if screenLightActive { return .light }
+        return rowTop < previewBottom - 1 ? .dark : colorScheme
     }
 
     /// 倍率ボタンの帯（丸い黒い地を含む）がプレビューの下端にかかる・近すぎるときに動かす量。
@@ -783,6 +840,10 @@ struct ContentView: View {
                 }
 
                 if panel == nil {
+                    if screenLightActive {
+                        ScreenLightBar(color: $screenLightColor, strength: $screenLightStrength)
+                            .transition(.opacity)
+                    }
                     PanelChips(panel: $panel)
                         .transition(.opacity)
                 }
@@ -828,7 +889,7 @@ struct ContentView: View {
                 .padding(.horizontal, 22)
                 // 映像の上に重なる段は、外観の設定によらず白い文字（9:16 ではシャッターの段が映像に重なる）
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { shutterRowTop = $0 }
-                .environment(\.colorScheme, shutterRowTop < previewBottom - 1 ? .dark : colorScheme)
+                .environment(\.colorScheme, controlScheme(rowTop: shutterRowTop, previewBottom: previewBottom))
 
                 // 一番下はアルバムと撮影モード。画面を閉じるときの上スワイプでシャッターに触れないよう、
                 // シャッターは一段上に置く
@@ -843,7 +904,7 @@ struct ContentView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { modeRowTop = $0 }
-                .environment(\.colorScheme, modeRowTop < previewBottom - 1 ? .dark : colorScheme)
+                .environment(\.colorScheme, controlScheme(rowTop: modeRowTop, previewBottom: previewBottom))
             }
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { controlsTop = $0 }
         }
@@ -852,7 +913,9 @@ struct ContentView: View {
         .background(
             // 下端（ホームバーの所）まで暗くする。以前は一番下の帯だけ暗くならず、映像がそのまま見えていた
             // ライトの外観で、下の段が映像に重なっていないときは、明るい帯を暗くしない
-            LinearGradient(colors: [.clear, .black.opacity(colorScheme == .dark || shutterRowTop < previewBottom - 1
+            // 女優ライトのときは暗くしない（光が弱くなるため）
+            LinearGradient(colors: [.clear, .black.opacity(screenLightActive ? 0
+                                                         : colorScheme == .dark || shutterRowTop < previewBottom - 1
                                                          || modeRowTop < previewBottom - 1 ? 0.6 : 0)],
                            startPoint: .top, endPoint: .bottom)
                 .allowsHitTesting(false)
@@ -884,6 +947,41 @@ struct ContentView: View {
     /// ダイレクト 1 はフラッシュの届いた所（狭い部屋なら壁も）が明るく写る。
     /// ダイレクト 2 は人物の周りの背景を暗く落とし、人だけが浮かび上がる
     private var flashButton: some View {
+        Group {
+            if camera.position == .front || demoScreenLight {
+                frontLightButton
+            } else {
+                backFlashButton
+            }
+        }
+        // 「ダイレクト1」「ダイレクト2」が切れない幅。右のカメラの切り替えと同じ幅にして、シャッターを真ん中に保つ
+        // （文字に合わせて幅を変えると、ダイレクトにしたときにシャッターが横にずれていた）
+        .frame(width: Self.sideButtonWidth, height: 48)
+    }
+
+    /// インカメ: オフ → 女優ライト → フラッシュ（撮る瞬間だけ画面が白く光る、iPhone のもの）→ オフ
+    private var frontLightButton: some View {
+        LabeledIconButton(systemImage: screenLightOn ? "sun.max.fill" : camera.flashOn ? "bolt.fill" : "bolt.slash",
+                          label: screenLightOn ? "女優ライト" : camera.flashOn ? "フラッシュ" : "ライト",
+                          active: screenLightOn || camera.flashOn) {
+            withAnimation(.easeOut(duration: 0.2)) {
+                if screenLightOn {
+                    screenLightOn = false
+                    camera.directFlash = false
+                    camera.directFlashDark = false
+                    camera.flashOn = camera.mode == .photo
+                } else if camera.flashOn {
+                    camera.flashOn = false
+                    camera.directFlash = false
+                    camera.directFlashDark = false
+                } else {
+                    screenLightOn = true
+                }
+            }
+        }
+    }
+
+    private var backFlashButton: some View {
         let direct = camera.flashOn && camera.directFlash && camera.mode == .photo
         return LabeledIconButton(systemImage: camera.flashOn ? (direct ? "bolt.circle.fill" : "bolt.fill") : "bolt.slash",
                                  label: camera.mode != .photo ? "ライト"
@@ -906,9 +1004,6 @@ struct ContentView: View {
                 camera.directFlashDark = false
             }
         }
-        // 「ダイレクト1」「ダイレクト2」が切れない幅。右のカメラの切り替えと同じ幅にして、シャッターを真ん中に保つ
-        // （文字に合わせて幅を変えると、ダイレクトにしたときにシャッターが横にずれていた）
-        .frame(width: Self.sideButtonWidth, height: 48)
     }
 
     /// 上のバーのボタンの幅（iPad は大きく）
