@@ -692,4 +692,77 @@ do {
     let dropped = PoseMatcher.filterSilhouette(cells, width: w, keep: [], drop: [CGPoint(x: 0.85, y: 0.5)])
     report.append("silhouette filter: kept \(kept.filter { $0 }.count) cells (8 expected), dropped-only \(dropped.filter { $0 }.count) (8)")
 }
+// MARK: - 写真の保存の速さ（判定を縮めた画像で行う・HEIF で書き出す）
+// 1200 万画素（3024x4032）に引き伸ばした写真で、以前の手順と新しい手順の時間と、肌のマスクの違いを比べる
+do {
+    func makeBuffer(_ w: Int, _ h: Int) -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        let attributes: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+                                         kCVPixelBufferMetalCompatibilityKey as String: true]
+        CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer)
+        return buffer
+    }
+    if let base = inputs.dropFirst().first?.1 ?? inputs.first?.1 {
+        let full = CGSize(width: 3024, height: 4032)
+        let photo = base.transformed(by: CGAffineTransform(scaleX: full.width / base.extent.width,
+                                                            y: full.height / base.extent.height))
+            .cropped(to: CGRect(origin: .zero, size: full))
+        var settings = ProcessingSettings()
+        settings.smoothing = 0.6
+        settings.brightening = 0.3
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+        var metadata: [String: Any] = [:]
+        metadata[kCGImagePropertyExifDictionary as String] = [kCGImagePropertyExifFNumber as String: 1.78]
+
+        // 以前: 写真のまま判定 → 描いて JPEG
+        var t0 = CFAbsoluteTimeGetCurrent()
+        let oldAnalysis = detector.analyze(ciImage: photo, wantsMasks: true)
+        let oldOut = processor.process(photo, settings: settings, legs: nil, masks: oldAnalysis.masks)
+        let oldCG = context.createCGImage(oldOut, from: oldOut.extent, format: .RGBA8, colorSpace: srgb)
+        let oldJPEG = oldCG.flatMap { PhotoMetadata.jpeg($0, metadata: metadata, orientation: .right) }
+        let oldTime = CFAbsoluteTimeGetCurrent() - t0
+
+        // 新しい: 一度描いた写しを使い、判定は長い辺 1600 に縮めて行う → HEIF
+        t0 = CFAbsoluteTimeGetCurrent()
+        var newHEIF: Data?
+        var newMasks: BeautyMasks?
+        if let fullBuffer = makeBuffer(3024, 4032), context.renderAndWait(photo, to: fullBuffer, size: full),
+           let smallBuffer = makeBuffer(1200, 1600) {
+            let decoded = CIImage(cvPixelBuffer: fullBuffer, options: [.colorSpace: srgb])
+            let small = decoded.transformed(by: CGAffineTransform(scaleX: 1200 / full.width, y: 1600 / full.height))
+            if context.renderAndWait(small, to: smallBuffer, size: CGSize(width: 1200, height: 1600)) {
+                let analysis = detector.analyze(pixelBuffer: smallBuffer, imageSize: full, meshSource: nil, wantsMasks: true)
+                newMasks = analysis.masks
+                let out = processor.process(decoded, settings: settings, legs: nil, masks: analysis.masks)
+                newHEIF = PhotoMetadata.heif(out, metadata: metadata, context: context, orientation: .right)
+            }
+        }
+        let newTime = CFAbsoluteTimeGetCurrent() - t0
+
+        var maskDiff = "-"
+        if let a = oldAnalysis.masks?.skin, let b = newMasks?.skin {
+            let diff = a.applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: b])
+                .cropped(to: CGRect(origin: .zero, size: full))
+            let avg = diff.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: diff.extent)])
+            var pixel = [Float](repeating: 0, count: 4)
+            context.render(avg, toBitmap: &pixel, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                           format: .RGBAf, colorSpace: nil)
+            maskDiff = String(format: "%.4f", pixel[0])
+        }
+        var heifInfo = "failed"
+        if let newHEIF, let source = CGImageSourceCreateWithData(newHEIF as CFData, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] {
+            let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+            heifInfo = "\(newHEIF.count / 1024) KB \(props["PixelWidth"] ?? "-")x\(props["PixelHeight"] ?? "-") "
+                + "Orientation=\(props["Orientation"] ?? "-") (6 expected) FNumber=\(exif["FNumber"] ?? "-")"
+            if let cg = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                savePNG(CIImage(cgImage: cg).transformed(by: CGAffineTransform(scaleX: 0.25, y: 0.25)), "save_heif.png")
+            }
+        }
+        report.append(String(format: "save speed: old (full-size analyze + JPEG) %.2f s, %d KB / new (1600px analyze + HEIF) %.2f s",
+                             oldTime, (oldJPEG?.count ?? 0) / 1024, newTime)
+            + " / skin mask mean diff \(maskDiff) / heif \(heifInfo)")
+    }
+}
+
 try? report.joined(separator: "\n").write(to: outDir.appendingPathComponent("report.txt"), atomically: true, encoding: .utf8)

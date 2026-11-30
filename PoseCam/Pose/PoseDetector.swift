@@ -251,6 +251,16 @@ final class PoseDetector {
                        person: wantsPerson ? .accurate : nil)
     }
 
+    /// 写真用。判定は縮めたコマ（pixelBuffer）で行い、マスク・顔の点は元の写真の大きさ（imageSize）で返す。
+    /// 1200 万画素の写真のまま Vision に渡すと、リクエストごとに写真全体を描き直して遅かった。
+    /// 顔の 478 点だけは細かさが要るので、元の写真（meshSource）から顔を切り抜いて求める
+    func analyze(pixelBuffer: CVPixelBuffer, imageSize: CGSize, meshSource: CIImage?, wantsMasks: Bool,
+                 wantsPerson: Bool = false) -> Result {
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        return perform(handler, source: meshSource, imageSize: imageSize, maskQuality: wantsMasks ? .accurate : nil,
+                       person: wantsPerson ? .accurate : nil)
+    }
+
     func detect(ciImage: CIImage) -> [Joint: CGPoint]? {
         analyze(ciImage: ciImage, wantsMasks: false).pose
     }
