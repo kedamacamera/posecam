@@ -1,6 +1,6 @@
 import AVFoundation
 
-/// 録画の開始・停止音とタイマーの音。
+/// 録画の開始・停止音とタイマーの音。停止音にはエコーと残響をかける（SoundEcho）。
 ///
 /// 以前は iOS のシステム音（AudioServicesPlaySystemSound の 1117・1118・1103）を鳴らしていたが、
 /// 録画用に音声の設定（playAndRecord）にしているときにシステム音を鳴らすと、その後の録画で
@@ -34,18 +34,43 @@ enum Sounds {
     /// メインスレッドから呼ぶ
     static func play(_ kind: Kind) {
         if players[kind] == nil {
-            if let url = systemSoundURL(for: kind) {
-                players[kind] = try? AVAudioPlayer(contentsOf: url)
-            }
-            if players[kind] == nil {
-                players[kind] = try? AVAudioPlayer(data: wav(for: kind))
-            }
+            players[kind] = makePlayer(for: kind)
             players[kind]?.prepareToPlay()
         }
         guard let player = players[kind] else { return }
+        if kind == .recordStart {
+            // 前の録画の停止音の余韻が、次の録画に入らないよう止める
+            players[.recordStop]?.stop()
+            // 停止音（エコーをかける計算がある）は録画中に用意しておき、止めたときにすぐ鳴らせるようにする
+            if players[.recordStop] == nil {
+                DispatchQueue.main.async {
+                    guard players[.recordStop] == nil else { return }
+                    players[.recordStop] = makePlayer(for: .recordStop)
+                    players[.recordStop]?.prepareToPlay()
+                }
+            }
+        }
         player.volume = Float(compensation(for: AVAudioSession.sharedInstance().outputVolume))
         player.currentTime = 0
         player.play()
+    }
+
+    /// 鳴っている音が鳴り終わるまでの秒数（鳴っていなければ 0）。メインスレッドから呼ぶ
+    static func remainingTime(_ kind: Kind) -> TimeInterval {
+        guard let player = players[kind], player.isPlaying else { return 0 }
+        return max(0, player.duration - player.currentTime)
+    }
+
+    /// 停止音だけ、エコーと残響をかけて少しリッチにする（開始音とタイマーの音は余韻が録画や撮影に重なるのでそのまま）
+    private static func makePlayer(for kind: Kind) -> AVAudioPlayer? {
+        if kind == .recordStop {
+            let source = systemSoundURL(for: kind).flatMap { SoundEcho.loadMono($0) }
+                ?? (samples: synthesized(for: kind), rate: synthRate)
+            let rich = SoundEcho.apply(source.samples, rate: source.rate)
+            if let player = try? AVAudioPlayer(data: SoundEcho.wav(rich, rate: source.rate)) { return player }
+        }
+        if let url = systemSoundURL(for: kind), let player = try? AVAudioPlayer(contentsOf: url) { return player }
+        return try? AVAudioPlayer(data: SoundEcho.wav(synthesized(for: kind), rate: synthRate))
     }
 
     /// 端末の音量で大きさが変わりすぎないよう、音量を上げているときほど音そのものを小さくする。
@@ -57,16 +82,18 @@ enum Sounds {
         min(1, pow(10, Double(0.5 - output) * 2.0))
     }
 
-    /// 短い電子音（44.1kHz・モノラル・16 ビットの WAV）。開始は上がる 2 音、停止は下がる 2 音、タイマーは 1 音
-    private static func wav(for kind: Kind) -> Data {
+    private static let synthRate = 44_100.0
+
+    /// 短い電子音（モノラル）。開始は上がる 2 音、停止は下がる 2 音、タイマーは 1 音
+    static func synthesized(for kind: Kind) -> [Float] {
         let tones: [(frequency: Double, seconds: Double)]
         switch kind {
         case .recordStart: tones = [(1046.5, 0.07), (0, 0.03), (1568, 0.09)]
         case .recordStop: tones = [(1568, 0.07), (0, 0.03), (1046.5, 0.09)]
         case .tick: tones = [(1318.5, 0.05)]
         }
-        let rate = 44_100.0
-        var samples: [Int16] = []
+        let rate = synthRate
+        var samples: [Float] = []
         for tone in tones {
             let count = Int(rate * tone.seconds)
             for i in 0..<count {
@@ -74,20 +101,9 @@ enum Sounds {
                 let t = Double(i) / rate
                 let edge = min(1, min(Double(i), Double(count - i)) / (rate * 0.006))
                 let value = tone.frequency > 0 ? sin(2 * .pi * tone.frequency * t) * 0.35 * edge : 0
-                samples.append(Int16(value * Double(Int16.max)))
+                samples.append(Float(value))
             }
         }
-        var data = Data()
-        func append<T: FixedWidthInteger>(_ value: T) {
-            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
-        }
-        let byteCount = samples.count * 2
-        data.append(contentsOf: Array("RIFF".utf8)); append(UInt32(36 + byteCount))
-        data.append(contentsOf: Array("WAVE".utf8))
-        data.append(contentsOf: Array("fmt ".utf8)); append(UInt32(16)); append(UInt16(1)); append(UInt16(1))
-        append(UInt32(rate)); append(UInt32(rate * 2)); append(UInt16(2)); append(UInt16(16))
-        data.append(contentsOf: Array("data".utf8)); append(UInt32(byteCount))
-        for sample in samples { append(sample) }
-        return data
+        return samples
     }
 }

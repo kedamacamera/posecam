@@ -1,0 +1,35 @@
+# 録画の停止音にエコーをかけた音を、iOS と同じ音のファイルから作って残す（エコーのコードを変えたときと、手動で）。
+name: Sound preview
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "PoseCam/Camera/SoundEcho.swift"
+      - "tools/sound-preview/**"
+      - ".github/workflows/sound-preview.yml"
+
+jobs:
+  preview:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          mkdir -p bin
+          swiftc -O -o bin/sound-preview PoseCam/Camera/SoundEcho.swift tools/sound-preview/main.swift
+
+      - name: Run
+        run: |
+          # iOS シミュレーターの中にある、iPhone と同じ音のファイルを探す
+          FILES=$(find /Library/Developer/CoreSimulator /Applications/Xcode_26*.app -path '*UISounds*' \
+            \( -name 'end_video_record.caf' -o -name 'end_record.caf' -o -name 'begin_video_record.caf' \) 2>/dev/null | sort -u | head -3 || true)
+          echo "見つかった音: $FILES"
+          ./bin/sound-preview out $FILES
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sound-preview
+          path: out/

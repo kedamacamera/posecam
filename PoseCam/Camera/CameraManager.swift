@@ -1661,12 +1661,18 @@ final class CameraManager: NSObject, ObservableObject {
         }
 
         if quick {
-            // 長押しの動画が終わったら、写真モードのマイクを外す（マイク使用中の表示を消す）
-            sessionQueue.async {
-                guard self.modeBox.value == .photo else { return }
-                self.session.beginConfiguration()
-                self.detachAudio()
-                self.session.commitConfiguration()
+            // 長押しの動画が終わったら、写真モードのマイクを外す（マイク使用中の表示を消す）。
+            // 停止音が鳴っている間にマイクを外すと、音の出力がつなぎ直されて停止音が途中で切れるので、鳴り終わってから外す
+            let wait = Sounds.remainingTime(.recordStop) + 0.1
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                // その間に次の長押しの動画が始まっていたら、マイクはそのまま使う
+                guard !self.isRecording else { return }
+                self.sessionQueue.async {
+                    guard self.modeBox.value == .photo else { return }
+                    self.session.beginConfiguration()
+                    self.detachAudio()
+                    self.session.commitConfiguration()
+                }
             }
         }
     }
