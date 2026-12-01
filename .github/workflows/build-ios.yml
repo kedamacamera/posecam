@@ -1,16 +1,9 @@
 # 署名なしの .ipa をビルドする。iPhone へは Windows の Sideloadly で、自分の Apple ID で署名して入れる。
 name: Build iOS
 
+# 非公開リポジトリでは Actions の無料枠を使うので、自動では動かさない（手動で実行する）。
+# ふだんは MacBook の Xcode から iPhone に直接入れる。
 on:
-  push:
-    branches: [main]
-    # アプリに関係ない変更ではビルドしない（macOS の実行時間を節約する）
-    paths-ignore:
-      - "README.md"
-      - "tools/**"
-      - ".github/workflows/convert-model.yml"
-      - ".github/workflows/verify-processing.yml"
-      - ".github/workflows/build-shapes.yml"
   workflow_dispatch:
 
 jobs:

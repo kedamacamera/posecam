@@ -2,13 +2,9 @@
 # Store previews as workflow artifacts; do not modify another branch.
 name: Render icon
 
+# 無料枠を使わないよう、自動では動かさない（手動で実行する）
 on:
-  push:
-    branches: [liquid-glass-icon]
-    paths:
-      - "PoseCam/AppIcon.icon/**"
-      - "tools/icon-variants/**"
-      - ".github/workflows/render-icon.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
