@@ -160,6 +160,10 @@ struct PoseSampleViewer: View {
     let imageName: String
     let mirrored: Bool
     @Environment(\.dismiss) private var dismiss
+    /// 撮り方のコツのパネルを開いているか。開いた直後は写真を隠さないよう閉じておく
+    @State private var tipsOpen = false
+    /// 0: 撮る人へ、1: 撮られる人へ（料理・ドリンクは並べ方）
+    @State private var tipsTab = 0
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -180,15 +184,99 @@ struct PoseSampleViewer: View {
             .padding(.top, 8)
         }
         .overlay(alignment: .bottom) {
-            Text("つまんで拡大・ダブルタップで拡大／元に戻す")
-                .font(.footnote)
-                .foregroundStyle(.white.opacity(0.8))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(Color.black.opacity(0.5)))
-                .padding(.bottom, 12)
-                .allowsHitTesting(false)
+            VStack(spacing: 10) {
+                if !tipsOpen {
+                    Text("つまんで拡大・ダブルタップで拡大／元に戻す")
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.8))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.black.opacity(0.5)))
+                        .allowsHitTesting(false)
+                }
+                if let tips = PoseTips.named(imageName) {
+                    if tipsOpen {
+                        tipsPanel(tips)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.2)) { tipsOpen = true }
+                        } label: {
+                            Label("撮り方のコツ", systemImage: "lightbulb")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 10)
+                                .background(Capsule().fill(Color.black.opacity(0.65)))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1))
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 12)
         }
         .statusBarHidden()
     }
+
+    /// 撮る人・撮られる人それぞれへのコツ。タブで切り替え、下の「たたむ」で閉じる
+    private func tipsPanel(_ tips: PoseTips) -> some View {
+        let titles = ["撮る人へ", tips.object == true ? "並べ方" : "撮られる人へ"]
+        let icons = ["camera", tips.object == true ? "fork.knife" : "figure.stand"]
+        let lines = tipsTab == 0 ? tips.shooter : tips.subject
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                ForEach(0..<2, id: \.self) { index in
+                    Button { tipsTab = index } label: {
+                        Label(titles[index], systemImage: icons[index])
+                            .font(.system(size: 14, weight: .bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .foregroundStyle(tipsTab == index ? Color.black : Color.white.opacity(0.75))
+                            .background(RoundedRectangle(cornerRadius: 10)
+                                .fill(tipsTab == index ? Color.white : Color.white.opacity(0.12)))
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(lines, id: \.self) { line in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("・")
+                        Text(line).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.system(size: 15))
+                    .foregroundStyle(.white)
+                }
+            }
+            Button {
+                withAnimation(.easeOut(duration: 0.2)) { tipsOpen = false }
+            } label: {
+                Label("たたむ", systemImage: "chevron.down")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: 520)
+        .background(RoundedRectangle(cornerRadius: 18).fill(Color(white: 0.08).opacity(0.85)))
+    }
+}
+
+/// 見本写真ごとの撮り方のコツ（Resources/Poses/pose_tips.json、キーは写真の名前）
+struct PoseTips: Decodable {
+    let shooter: [String]
+    let subject: [String]
+    /// 料理・ドリンクの写真。2 つ目のタブを「並べ方」にする
+    let object: Bool?
+
+    private static let all: [String: PoseTips] = {
+        guard let url = Bundle.main.url(forResource: "pose_tips", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let tips = try? JSONDecoder().decode([String: PoseTips].self, from: data) else { return [:] }
+        return tips
+    }()
+
+    static func named(_ imageName: String) -> PoseTips? { all[imageName] }
 }
