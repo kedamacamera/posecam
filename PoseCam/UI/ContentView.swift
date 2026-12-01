@@ -212,6 +212,13 @@ struct ContentView: View {
                 screenLightOn = true
                 screenLightColor = .pink
             }
+            // モニター側の女優ライトの見た目（設定 → モニターになる を開く）
+            if ProcessInfo.processInfo.arguments.contains("-demoMonitorLight") {
+                UserDefaults.standard.set(true, forKey: "monitorScreenLight")
+                screenLightColor = .purple
+                showSettings = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { showMonitor = true }
+            }
             if ProcessInfo.processInfo.arguments.contains("-demoHeatWarning") {
                 camera.flashOn = true
                 camera.showHeatWarningForPreview()

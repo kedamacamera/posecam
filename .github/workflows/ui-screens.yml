@@ -2,12 +2,8 @@
 # （「ボタンの形」「文字を太くする」「文字の大きさ」「iOS 17」で崩れないかを、実機の前に確かめる）
 name: UI screenshots
 
+# 無料枠を使わないよう、自動では動かさない（手動で実行する）
 on:
-  push:
-    branches: ["claude/**"]
-    paths:
-      - "PoseCam/UI/**"
-      - ".github/workflows/ui-screens.yml"
   workflow_dispatch:
 
 permissions:
@@ -67,6 +63,7 @@ jobs:
               shoot heat -demoHeatWarning
               # 女優ライト（インカメのとき画面を一色に光らせる）
               shoot light -demoScreenLight
+              shoot monitorlight -demoMonitorLight
               # ボタンの形・文字を太くする・文字を大きく
               xcrun simctl spawn "$UDID" defaults write com.apple.Accessibility ButtonShapesEnabled -bool YES
               xcrun simctl spawn "$UDID" defaults write com.apple.Accessibility EnhancedTextLegibilityEnabled -bool YES

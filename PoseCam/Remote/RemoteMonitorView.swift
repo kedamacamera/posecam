@@ -189,10 +189,23 @@ struct RemoteMonitorView: View {
     @State private var holdStart: CGPoint?
     /// この触れ方で AE/AF ロックにした（指を離したときのタップを無視する）
     @State private var holdLocked = false
+    /// 女優ライト: モニターの画面を一色に光らせ、モニターを見ている写る人の顔を正面から照らす。
+    /// 色と明るさは撮影画面の女優ライトと同じ設定を使う（どちらで変えても同じ）
+    @AppStorage("monitorScreenLight") private var lightOn = false
+    @AppStorage(ScreenLightColor.storageKey) private var lightColor: ScreenLightColor = .white
+    @AppStorage("screenLightStrength") private var lightStrength = 1.0
+
+    /// 光らせている（全画面のときは映像を大きく見せるのが目的なので光らせない）
+    private var lightActive: Bool { lightOn && !fullScreen }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+            if lightActive {
+                lightColor.color.opacity(lightStrength)
+                    .ignoresSafeArea()
+                    .animation(.easeOut(duration: 0.2), value: lightColor)
+            }
             if fullScreen {
                 videoArea
                     .ignoresSafeArea()
@@ -217,10 +230,26 @@ struct RemoteMonitorView: View {
             } else {
                 VStack(spacing: 0) {
                     topBar
-                    videoArea
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if lightActive {
+                        // 映像を小さくして、周りの光る面を広くする
+                        GeometryReader { g in
+                            videoArea
+                                .frame(width: g.size.width * 0.72, height: g.size.height * 0.86)
+                                .background(Color.black)
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        ScreenLightBar(color: $lightColor, strength: $lightStrength)
+                            .padding(.top, 8)
+                    } else {
+                        videoArea
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                     controls
                 }
+                // 明るい地の上では黒い文字にする
+                .foregroundStyle(lightActive ? Color.black : Color.white)
+                .environment(\.colorScheme, lightActive ? .light : .dark)
             }
         }
         // 全画面のとき: 下から上へなぞるとボタンを出し、上から下へなぞると隠す
@@ -257,6 +286,8 @@ struct RemoteMonitorView: View {
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
+        // 光らせている間は画面の明るさを最大にする（消す・アプリを離れると元に戻す）
+        .modifier(ScreenLightBrightness(on: lightActive))
         .onAppear {
             client.start()
             // 見ている間は画面を消さない
@@ -288,6 +319,14 @@ struct RemoteMonitorView: View {
                 // タッチシャッター（オンなら映像のタップで撮る。オフならタップでピント）
                 barButton(systemImage: "hand.tap", label: "タッチ撮影", active: touchShutter) { touchShutter.toggle() }
                     .accessibilityLabel(touchShutter ? "タッチシャッターをやめる" : "タッチシャッターにする")
+                // 女優ライト（モニターの画面を光らせる）。全画面のときは出さない（ボタンが並びきらないため）
+                if !fullScreen {
+                    barButton(systemImage: lightOn ? "sun.max.fill" : "sun.max", label: "女優ライト",
+                              active: lightOn) {
+                        withAnimation(.easeOut(duration: 0.2)) { lightOn.toggle() }
+                    }
+                    .accessibilityLabel(lightOn ? "女優ライトを消す" : "女優ライトを点ける")
+                }
                 Spacer()
                 if fullScreen {
                     // 全画面でボタンを出しているとき: 隠す（上から下へなぞっても隠れる）
@@ -329,7 +368,9 @@ struct RemoteMonitorView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .lineLimit(1)
             }
-            .foregroundStyle(active ? Color.yellow : Color.white)
+            // 女優ライトの明るい地の上では黒・オレンジにする
+            .foregroundStyle(active ? (lightActive ? Color.orange : Color.yellow)
+                                    : (lightActive ? Color.black : Color.white))
             .frame(width: 56, height: 46)
             .contentShape(Rectangle())
         }
@@ -519,7 +560,7 @@ struct RemoteMonitorView: View {
                 }
                 .frame(width: 44, height: 44)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.6), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.6), lineWidth: 1))
             }
             .accessibilityLabel("撮った写真を見る")
             Spacer()
@@ -540,7 +581,7 @@ struct RemoteMonitorView: View {
                 Image(systemName: "arrow.triangle.2.circlepath.camera")
                     .font(.title2)
                     .frame(width: 48, height: 48)
-                    .background(Circle().fill(Color.white.opacity(0.18)))
+                    .background(Circle().fill(Color.primary.opacity(0.18)))
             }
             .disabled(!state.canFlip)
             .frame(width: 64)
