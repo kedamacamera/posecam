@@ -63,6 +63,7 @@ jobs:
               shoot heat -demoHeatWarning
               # 女優ライト（インカメのとき画面を一色に光らせる）
               shoot light -demoScreenLight
+              shoot monitorlight -demoMonitorLight
               # ボタンの形・文字を太くする・文字を大きく
               xcrun simctl spawn "$UDID" defaults write com.apple.Accessibility ButtonShapesEnabled -bool YES
               xcrun simctl spawn "$UDID" defaults write com.apple.Accessibility EnhancedTextLegibilityEnabled -bool YES
