@@ -121,6 +121,9 @@ def convert_shape(record, edit):
         shape["face"] = convert_face(face)
     if lines:
         shape["lines"] = [[iso(p) for p in line] for line in lines]
+    # 写真の範囲（アプリの CGRect の形 [[x, y], [幅, 高さ]]）。輪郭のうち写真の端に沿った部分は線を描かない
+    top_left, bottom_right = iso([0, 0]), iso([1, 1])
+    shape["photoBounds"] = [top_left, [bottom_right[0] - top_left[0], bottom_right[1] - top_left[1]]]
     if others:
         people = []
         for other in others:

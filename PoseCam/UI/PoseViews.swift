@@ -93,9 +93,32 @@ enum PoseDrawing {
     }
 
     /// 写真から取った輪郭（閉じた多角形）を、なめらかな曲線にして描く。
+    /// photoBounds（描画先の座標の写真の範囲）を渡すと、写真の端に沿った部分（人が写真の端で切れた所）は
+    /// 線を描かない。塗りは輪郭全体のまま
     static func drawContour(_ points: [CGPoint], in context: GraphicsContext,
-                            color: Color, lineWidth: CGFloat, fillOpacity: Double) {
-        draw(smoothClosedPath(points), in: context, color: color, lineWidth: lineWidth, fillOpacity: fillOpacity)
+                            color: Color, lineWidth: CGFloat, fillOpacity: Double,
+                            photoBounds: CGRect? = nil) {
+        guard let bounds = photoBounds?.standardized else {
+            draw(smoothClosedPath(points), in: context, color: color, lineWidth: lineWidth, fillOpacity: fillOpacity)
+            return
+        }
+        let closed = smoothClosedPath(points)
+        context.fill(closed, with: .color(color.opacity(fillOpacity)))
+        // 写真の端から写真の幅・高さの 0.5% 以内にある 2 点を結ぶ辺は、写真の端に沿った辺とみなす
+        // （人の切り抜きの輪郭は、写真の端では端から 2 ピクセルほどの所を通る）
+        let ex = bounds.width * 0.005, ey = bounds.height * 0.005
+        let sides: [(CGPoint) -> Bool] = [
+            { $0.x < bounds.minX + ex }, { $0.x > bounds.maxX - ex },
+            { $0.y < bounds.minY + ey }, { $0.y > bounds.maxY - ey },
+        ]
+        let n = points.count
+        let hidden = (0..<n).map { i in sides.contains { $0(points[i]) && $0(points[(i + 1) % n]) } }
+        guard hidden.contains(true) else {
+            context.stroke(closed, with: .color(color), style: StrokeStyle(lineWidth: lineWidth, lineJoin: .round))
+            return
+        }
+        context.stroke(smoothClosedPath(points, keepingSegment: { !hidden[$0] }), with: .color(color),
+                       style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
     }
 
     /// 型を描く。写真から取った輪郭があればそれを、なければ骨格から作った形を使う。
@@ -105,9 +128,14 @@ enum PoseDrawing {
                              color: Color, lineWidth: CGFloat, fillOpacity: Double) {
         let outlines = template.allOutlines
         if !outlines.isEmpty {
+            let photoBounds = template.photoBounds.map { rect -> CGRect in
+                let a = transform(CGPoint(x: rect.minX, y: rect.minY))
+                let b = transform(CGPoint(x: rect.maxX, y: rect.maxY))
+                return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+            }
             for outline in outlines {
                 drawContour(outline.map(transform), in: context, color: color,
-                            lineWidth: lineWidth, fillOpacity: fillOpacity)
+                            lineWidth: lineWidth, fillOpacity: fillOpacity, photoBounds: photoBounds)
             }
         } else {
             drawOutline(template.joints.mapValues(transform), in: context, color: color,
@@ -129,20 +157,35 @@ enum PoseDrawing {
 
     /// 点を通るなめらかな閉曲線（Catmull-Rom をベジェ曲線に直したもの）。
     static func smoothClosedPath(_ points: [CGPoint]) -> Path {
+        var path = smoothClosedPath(points, keepingSegment: { _ in true })
+        path.closeSubpath()
+        return path
+    }
+
+    /// なめらかな閉曲線のうち、keepingSegment が true の辺（i 番目の点から次の点まで）だけの線。
+    /// 曲線の形は閉曲線全体と同じで、抜いた辺の所が途切れる
+    static func smoothClosedPath(_ points: [CGPoint], keepingSegment: (Int) -> Bool) -> Path {
         var path = Path()
         let n = points.count
         guard n > 2 else { return path }
-        path.move(to: points[0])
+        var drawing = false
         for i in 0..<n {
+            guard keepingSegment(i) else {
+                drawing = false
+                continue
+            }
             let p0 = points[(i - 1 + n) % n]
             let p1 = points[i]
             let p2 = points[(i + 1) % n]
             let p3 = points[(i + 2) % n]
+            if !drawing {
+                path.move(to: p1)
+                drawing = true
+            }
             path.addCurve(to: p2,
                           control1: CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6),
                           control2: CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6))
         }
-        path.closeSubpath()
         return path
     }
 

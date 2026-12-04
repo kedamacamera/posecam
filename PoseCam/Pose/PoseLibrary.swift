@@ -104,6 +104,7 @@ final class PoseLibrary: ObservableObject {
             builtInPoses[index].face = shape.face
             builtInPoses[index].lines = shape.lines
             builtInPoses[index].extraPeople = shape.extraPeople
+            builtInPoses[index].photoBounds = shape.photoBounds
         }
     }
 
@@ -113,7 +114,7 @@ final class PoseLibrary: ObservableObject {
     private func prepareBuiltInShapes() {
         let poses = builtInPoses
         // 型の作り方を変えたら名前を変えて、古い結果を使わないようにする
-        let cacheURL = Self.documents.appendingPathComponent("builtin_pose_shapes_v9.json")
+        let cacheURL = Self.documents.appendingPathComponent("builtin_pose_shapes_v10.json")
 
         DispatchQueue.global(qos: .utility).async {
             var cache = (try? JSONDecoder().decode([String: PoseShape].self,
@@ -147,6 +148,7 @@ final class PoseLibrary: ObservableObject {
                     updated[index].face = shape.face
                     updated[index].lines = shape.lines
                     updated[index].extraPeople = shape.extraPeople
+                    updated[index].photoBounds = shape.photoBounds
                 }
             }
 

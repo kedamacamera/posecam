@@ -97,6 +97,8 @@ struct PoseShape: Codable {
     var lines: [[CGPoint]]?
     /// 2 人以上のポーズの、2 人目以降の骨格と顔
     var extraPeople: [PersonShape]?
+    /// 写真の範囲（輪郭のうち写真の端に沿った部分を描かないために使う）
+    var photoBounds: CGRect?
 }
 
 /// 写真を解析した結果。座標は写真の画像座標（左上原点・0...1）。
@@ -261,6 +263,9 @@ enum PoseImporter {
                 return converted
             },
             lines: analysis.lines.isEmpty ? nil : analysis.lines.map { $0.map(convert) })
+        let topLeft = convert(.zero), bottomRight = convert(CGPoint(x: 1, y: 1))
+        shape.photoBounds = CGRect(x: topLeft.x, y: topLeft.y,
+                                   width: bottomRight.x - topLeft.x, height: bottomRight.y - topLeft.y)
         if !analysis.others.isEmpty {
             shape.extraPeople = analysis.others.map {
                 PersonShape(points: $0.points.mapValues(convert), face: $0.face.map(convertFace))
@@ -277,6 +282,7 @@ enum PoseImporter {
         template.face = shape.face
         template.lines = shape.lines
         template.extraPeople = shape.extraPeople
+        template.photoBounds = shape.photoBounds
         return template
     }
 }

@@ -27,6 +27,9 @@ struct PoseTemplate: Identifiable, Codable, Hashable {
     var lines: [[CGPoint]]?
     /// 2 人以上のポーズの、2 人目以降の骨格と顔（等方座標）
     var extraPeople: [PersonShape]?
+    /// 型を取った写真の範囲（等方座標）。人が写真の端で切れていると、輪郭が写真の端に沿って走る。
+    /// その部分は人の形ではないので、線を描かない（PoseDrawing.drawContour）。nil なら輪郭を全部描く
+    var photoBounds: CGRect?
 
     /// 型の人全員（1 人目は points と face）
     var people: [PersonShape] {
@@ -67,6 +70,7 @@ struct PoseTemplate: Identifiable, Codable, Hashable {
         result.extraOutlines = extraOutlines?.map { $0.map { CGPoint(x: -$0.x, y: $0.y) } }
         result.face = face?.mirrored()
         result.lines = lines?.map { $0.map { CGPoint(x: -$0.x, y: $0.y) } }
+        result.photoBounds = photoBounds.map { CGRect(x: -$0.maxX, y: $0.minY, width: $0.width, height: $0.height) }
         result.extraPeople = extraPeople?.map { person in
             PersonShape(joints: Dictionary(uniqueKeysWithValues: person.joints.map {
                 ($0.key.mirrored, CGPoint(x: -$0.value.x, y: $0.value.y))
@@ -92,6 +96,10 @@ struct PoseTemplate: Identifiable, Codable, Hashable {
             result.face = shape
         }
         result.lines = lines?.map { $0.map(f) }
+        result.photoBounds = photoBounds.map {
+            let a = f(CGPoint(x: $0.minX, y: $0.minY)), b = f(CGPoint(x: $0.maxX, y: $0.maxY))
+            return CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
+        }
         result.extraPeople = extraPeople?.map { person in
             var mapped = person.map(f)
             mapped.face?.height *= k

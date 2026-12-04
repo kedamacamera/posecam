@@ -116,11 +116,16 @@ struct PoseImportEditor: View {
                 .frame(width: photoSize.width * scale, height: photoSize.height * scale)
                 .offset(x: -crop.minX * scale, y: -crop.minY * scale)
             Canvas { context, _ in
+                // 写真の範囲（輪郭のうち写真の端に沿った部分は線を描かない）
+                let topLeft = view(.zero, scale: scale), bottomRight = view(CGPoint(x: 1, y: 1), scale: scale)
+                let photoBounds = CGRect(x: topLeft.x, y: topLeft.y,
+                                         width: bottomRight.x - topLeft.x, height: bottomRight.y - topLeft.y)
                 for outline in draft.analysis.outlines {
                     let points = outline.map { view($0, scale: scale) }
                     PoseDrawing.drawContour(points, in: context, color: .white,
                                             lineWidth: mode == .crop ? 2.5 : 1.2,
-                                            fillOpacity: mode == .crop ? 0.12 : 0.05)
+                                            fillOpacity: mode == .crop ? 0.12 : 0.05,
+                                            photoBounds: photoBounds)
                 }
                 if mode == .bones {
                     drawBones(in: context, scale: scale)
